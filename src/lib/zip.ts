@@ -27,11 +27,25 @@ export interface ImportResult {
 
 export const MAX_ARCHIVE_BYTES = 30 * 1024 * 1024;
 
+// Never anyone's sources.
 const IGNORED_DIRS = new Set([
   '.git', '.svn', '.hg', '__MACOSX', '.idea', '.vscode', '.vs', 'node_modules',
-  'build', 'dist', 'out', 'target', 'bin', 'obj', '.venv', 'venv', '__pycache__',
-  '.gradle', '.pytest_cache', '.mypy_cache', '.cache', 'Debug', 'Release', 'x64',
+  '.venv', 'venv', '__pycache__', '.gradle', '.pytest_cache', '.mypy_cache', '.cache',
+  'CMakeFiles',
 ]);
+// Usually build output, but just as often a source folder: labs keep main.cpp in
+// bin/. Such a folder is dropped only when nothing in it looks like sources.
+const OUTPUT_DIRS = new Set([
+  'build', 'dist', 'out', 'target', 'bin', 'obj', 'Debug', 'Release', 'x64',
+]);
+// Sources that a build doesn't write next to its output (unlike .js in dist/).
+const SOURCE_EXT = new Set([
+  'c', 'cc', 'cpp', 'cxx', 'c++', 'h', 'hh', 'hpp', 'hxx', 'ipp', 'tpp', 'inl', 'py', 'java',
+  'kt', 'kts', 'scala', 'rs', 'go', 'cs', 'fs', 'swift', 'rb', 'php', 'hs', 'ml', 'lua', 'pas',
+  'dpr', 'asm', 's',
+]);
+const isSource = (name: string) =>
+  name === 'CMakeLists.txt' || SOURCE_EXT.has(/\.([\w+]+)$/.exec(name)?.[1].toLowerCase() ?? '');
 const IGNORED_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 const BINARY_EXT = new Set([
   'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'webp', 'svgz', 'pdf', 'zip', 'gz',
@@ -40,11 +54,31 @@ const BINARY_EXT = new Set([
   'mp3', 'mp4', 'wav', 'mov', 'pdb', 'ilk', 'exp', 'idb', 'pch', 'gch', 'out',
 ]);
 
-function skipReason(path: string): SkipReason | null {
+/** Folders that directly hold something that looks like sources. */
+function sourceDirs(paths: string[]): Set<string> {
+  const dirs = new Set<string>();
+  const buildTrees = new Set<string>();
+  for (const path of paths) {
+    const cut = path.lastIndexOf('/');
+    if (cut <= 0) continue;
+    const name = path.slice(cut + 1);
+    // configure_file() can drop a config.h into a CMake build folder.
+    if (name === 'CMakeCache.txt') buildTrees.add(path.slice(0, cut));
+    else if (isSource(name)) dirs.add(path.slice(0, cut));
+  }
+  for (const d of buildTrees) dirs.delete(d);
+  return dirs;
+}
+
+function skipReason(path: string, sources: Set<string>): SkipReason | null {
   const parts = path.split('/');
   const base = parts[parts.length - 1];
-  if (parts.slice(0, -1).some((p) => IGNORED_DIRS.has(p) || /^cmake-build-/.test(p))) {
-    return 'tool-folder';
+  for (let i = 0; i < parts.length - 1; i++) {
+    const p = parts[i];
+    if (IGNORED_DIRS.has(p) || /^cmake-build-/.test(p)) return 'tool-folder';
+    if (OUTPUT_DIRS.has(p) && !sources.has(parts.slice(0, i + 1).join('/'))) {
+      return 'tool-folder';
+    }
   }
   if (IGNORED_FILES.has(base) || base.startsWith('._')) return 'system';
   const ext = /\.([A-Za-z0-9]+)$/.exec(base)?.[1].toLowerCase();
@@ -96,8 +130,9 @@ function build(entries: { path: string; bytes: Uint8Array }[], fallbackName: str
   const skipped: ImportResult['skipped'] = [];
   const kept: { path: string; text: string }[] = [];
   let total = 0;
+  const sources = sourceDirs(entries.map((e) => e.path));
   for (const { path, bytes } of entries) {
-    const why = skipReason(path);
+    const why = skipReason(path, sources);
     if (why) {
       skipped.push({ path, reason: why });
       continue;

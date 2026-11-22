@@ -31,6 +31,28 @@ test('readZip keeps source files and drops build output and binaries', () => {
   assert.equal(reasons['hw3/empty.txt'], 'empty');
 });
 
+test('readZip keeps source folders named like build output', () => {
+  const zip = zipSync({
+    'lab4/CMakeLists.txt': strToU8('project(lab4)\n'),
+    'lab4/bin/CMakeLists.txt': strToU8('add_executable(lab4 main.cpp)\n'),
+    'lab4/bin/main.cpp': strToU8('int main() {}\n'),
+    'lab4/lib/hamming.hpp': strToU8('#pragma once\n'),
+    'lab4/build/CMakeCache.txt': strToU8('CMAKE_BUILD_TYPE:STRING=Debug\n'),
+    'lab4/build/config.h': strToU8('#define X 1\n'),
+    'lab4/build/CMakeFiles/3.30/CompilerIdCXX/CMakeCXXCompilerId.cpp': strToU8('int x;\n'),
+    'lab4/dist/app.js': strToU8('console.log(1);\n'),
+    'lab4/out/Debug/log.txt': strToU8('done\n'),
+  });
+  const res = readZip(zip, 'lab4.zip');
+  assert.deepEqual(res.files.map((f) => f.path), [
+    'bin/CMakeLists.txt',
+    'bin/main.cpp',
+    'lib/hamming.hpp',
+    'CMakeLists.txt',
+  ]);
+  assert.ok(res.skipped.every((s) => s.reason === 'tool-folder'));
+});
+
 test('headers in a pure C project are C', () => {
   const zip = zipSync({ 'a.c': strToU8('int x;'), 'a.h': strToU8('int x;') });
   const res = readZip(zip, 'c.zip');
